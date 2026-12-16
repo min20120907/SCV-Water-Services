@@ -1,5 +1,6 @@
 /*
 !.gitignore
+!README.md
 !prophet_service/
 !deploy_service/
 !deploy_cli.py
