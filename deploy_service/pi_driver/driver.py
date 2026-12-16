@@ -542,8 +542,8 @@ def _yf_s201(cfg):
     k = float(cfg.get("k", 7.5))
     chip = int(cfg.get("bus", 0))
     key = (chip, int(pin))
-    g = _Gpio(chip)
     if key not in _YF_Q:
+        g = _Gpio(chip)
         q = deque()
 
         def cb(_c, _p, _lvl, ts):
@@ -575,7 +575,7 @@ def _yf_s201_verify(cfg):
     try:
         g.input(int(pin), pull=True)
     finally:
-        pass
+        g._close()
     return {"gpio": int(pin), "gpio_available": True}
 
 

@@ -57,6 +57,27 @@ class PiSetupCommandTest(unittest.TestCase):
         self.assertTrue(os.path.islink(link))
         self.assertEqual(os.readlink(link),
                          os.path.join(self.home, "scv_water_sensors", "venv"))
+        # verified imports -> the deps marker is written
+        self.assertTrue(os.path.exists(
+            os.path.join(self.home, "scv_water_sensors", "venv", ".deps_ok")))
+
+    def test_deps_marker_only_written_after_import_check(self):
+        shared_bin = os.path.join(self.home, "scv_water_sensors", "venv", "bin")
+        os.makedirs(shared_bin)
+        # a python that fails the dependency import check but is otherwise usable
+        with open(os.path.join(shared_bin, "python"), "w") as f:
+            f.write('#!/usr/bin/env bash\ncase "$*" in *smbus2*) exit 1;; esac\nexit 0\n')
+        os.chmod(os.path.join(shared_bin, "python"), 0o755)
+        with open(os.path.join(shared_bin, "pip"), "w") as f:
+            f.write("#!/usr/bin/env bash\nexit 0\n")
+        os.chmod(os.path.join(shared_bin, "pip"), 0o755)
+
+        r = self._run("DEV_4")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("SETUP_OK", r.stdout)
+        self.assertIn("deps incomplete", r.stdout)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.home, "scv_water_sensors", "venv", ".deps_ok")))
 
     def test_existing_full_venv_is_consolidated(self):
         d = os.path.join(self.home, "scv_water_sensors", "DEV_1")

@@ -562,14 +562,23 @@ def fix_prompt(model: str, prev_code: str, selftest_result: dict,
 # ---------------------------------------------------------------------------
 # Research pipeline
 # ---------------------------------------------------------------------------
-def research(model: str, site_id: str, force_research: bool = False) -> tuple[dict, str, list[dict], str]:
+def research(model: str, site_id: str, force_research: bool = False,
+             return_datasheet: bool = False) -> tuple:
     """Normalise + (catalog | web research + codegen) + pin allocation.
 
     force_research=True bypasses the local catalog so even a known sensor runs
     the full web-research + LLM-codegen path (used to exercise that path).
 
     Returns (config_without_device_id, code_or_empty, sources, protocol).
+    With return_datasheet=True a fifth element is appended: the datasheet text
+    fetched from the web ("" on the catalog path), so the caller can feed it to
+    the LLM fix loop. The default 4-tuple return is unchanged.
     """
+    def _out(cfg, code, sources, protocol, datasheet_text=""):
+        if return_datasheet:
+            return cfg, code, sources, protocol, datasheet_text
+        return cfg, code, sources, protocol
+
     entry, norm_type = normalise_model(model)
 
     if entry is not None and not force_research:
@@ -591,7 +600,7 @@ def research(model: str, site_id: str, force_research: bool = False) -> tuple[di
         code = entry.get("code", "")
         if code:
             cfg["type"] = "custom"
-        return cfg, code, sources, entry["protocol"]
+        return _out(cfg, code, sources, entry["protocol"])
 
     # --- unknown model: web research + LLM codegen ---
     datasheet_text, sources = web_research(model)
@@ -655,7 +664,7 @@ def research(model: str, site_id: str, force_research: bool = False) -> tuple[di
         fields = [{"key": k, "label": k.replace("_", " ").title(), "unit": "",
                    "min": None, "max": None} for k in keys]
     cfg["fields"] = fields
-    return cfg, code, sources, protocol
+    return _out(cfg, code, sources, protocol, datasheet_text)
 
 
 # ---------------------------------------------------------------------------
@@ -685,6 +694,10 @@ if __name__ == "__main__":
         p3 = allocate_pins("ZZ", "dht22", ["data"])
         assert p3["data"] not in p1.values()
         assert get_site_pins("ZZ", "hcsr04") == p1
+        # return_datasheet is opt-in and catalog entries have no web datasheet
+        assert len(research("BH1750 光線感測器", "ZZ")) == 4
+        five = research("BH1750 光線感測器", "ZZ", return_datasheet=True)
+        assert len(five) == 5 and five[4] == "", five
 
     raw = 'Sure! Here you go:\n```json\n{"code":"print(1)","fields":[]}\n```\nDone.'
     assert _extract_json(raw)["code"] == "print(1)"

@@ -413,6 +413,7 @@ def _generate_deploy_script(req: DeployRequest) -> str:
     parts.append("[Install]\n")
     parts.append("WantedBy=default.target\n")
     parts.append("USER_SERVICE_EOF\n")
+    parts.append("    (loginctl enable-linger \"$USER\" 2>/dev/null || true)\n")
     parts.append("    systemctl --user daemon-reload\n")
     parts.append("    systemctl --user enable --now scv-water-" + req.device_id + ".service && systemctl --user restart scv-water-" + req.device_id + ".service \\\n")
     parts.append("        && echo '  systemd unit enabled (user)' \\\n")
@@ -774,6 +775,10 @@ def _pi_setup_command(device_id: str) -> str:
     for every new device_id (each research run used to mint a random one) fills
     the SD card. The shared venv is created once; every device symlinks to it,
     and an existing full per-device venv is consolidated into it. Idempotent.
+
+    Dependencies are installed once and the .deps_ok marker is written ONLY
+    after the imports verify (smbus2 + firebase_admin + a GPIO backend), so a
+    partial install is retried on the next deploy instead of being cached.
     """
     d = _pi_dir(device_id)
     return (
@@ -782,9 +787,16 @@ def _pi_setup_command(device_id: str) -> str:
         'if [ ! -x "$S/bin/python" ]; then python3 -m venv "$S"; fi; '
         '"$S/bin/python" -c "import sys" || { echo SHARED_VENV_BROKEN; exit 1; }; '
         'if [ ! -f "$S/.deps_ok" ]; then '
-        '"$S/bin/pip" install --quiet smbus2 lgpio RPi.GPIO google-cloud-firestore firebase-admin '
-        '|| echo "  warn: some pip deps unavailable"; '
-        'touch "$S/.deps_ok"; fi; '
+        '"$S/bin/pip" install --quiet smbus2 google-cloud-firestore firebase-admin '
+        '|| echo "  warn: core pip deps unavailable"; '
+        '"$S/bin/pip" install --quiet lgpio '
+        '|| "$S/bin/pip" install --quiet RPi.GPIO '
+        '|| echo "  warn: no GPIO backend installed"; '
+        'if "$S/bin/python" -c "import smbus2, firebase_admin; import lgpio" 2>/dev/null '
+        '|| "$S/bin/python" -c "import smbus2, firebase_admin; import RPi.GPIO" 2>/dev/null; then '
+        'touch "$S/.deps_ok"; '
+        'else echo "  warn: venv deps incomplete; will retry next deploy"; fi; '
+        'fi; '
         'cd ' + d + '; '
         'if [ -e venv ] && [ ! -L venv ]; then rm -rf venv; fi; '
         'ln -sfn "$S" venv; '
@@ -926,7 +938,9 @@ async def pipeline_research(req: ResearchRequest, request: Request):
 
     # a+b+d. Normalise / web research / codegen / pin allocation
     try:
-        cfg, code, sources, protocol = sd.research(req.model, req.site_id, force_research=req.force_research)
+        cfg, code, sources, protocol, datasheet_text = sd.research(
+            req.model, req.site_id, force_research=req.force_research,
+            return_datasheet=True)
     except Exception as e:  # noqa: BLE001
         logger.exception("research failed")
         return {
@@ -990,7 +1004,8 @@ async def pipeline_research(req: ResearchRequest, request: Request):
                     raw = sd.qwen_call([
                         {"role": "system", "content": sd.CODEGEN_SYSTEM},
                         {"role": "user", "content": sd.fix_prompt(
-                            req.model, last_code, result, "", protocol, cfg.get("pins", {}))},
+                            req.model, last_code, result, datasheet_text, protocol,
+                            cfg.get("pins", {}))},
                     ], max_tokens=8000, timeout=420)
                     fixed = sd._extract_json(raw)
                     if fixed.get("code"):
@@ -1129,16 +1144,35 @@ async def pipeline_deploy_draft(req: DeployDraftRequest, request: Request):
             config["code"] = entry["code"]
 
         import tempfile as _tf
+        firebase_cfg = _load_firebase_config()
+        fb_remote = ""
         with _tf.TemporaryDirectory() as td:
             sftp = ssh.open_sftp()
-            rdir = sftp.normalize(".") + f"/scv_water_sensors/{device_id}"
+            home = sftp.normalize(".")
+            rdir = home + f"/scv_water_sensors/{device_id}"
             with open(_driver_py_path(), "rb") as f:
                 sftp.putfo(f, rdir + "/driver.py")
             with open(os.path.join(td, "config.json"), "w", encoding="utf-8") as f:
                 json.dump(config, f, ensure_ascii=False, indent=2)
             sftp.put(os.path.join(td, "config.json"), rdir + "/config.json")
+            if firebase_cfg:
+                _exec_command(ssh, 'mkdir -p $HOME/.config/scv_water && '
+                                   'chmod 700 $HOME/.config/scv_water', timeout=30)
+                fb_remote = home + "/.config/scv_water/firebase_service_account.json"
+                local_fb = os.path.join(td, "firebase_service_account.json")
+                with open(local_fb, "w", encoding="utf-8") as f:
+                    json.dump(firebase_cfg, f, ensure_ascii=False, indent=2)
+                sftp.put(local_fb, fb_remote)
+                sftp.chmod(fb_remote, 0o600)
             sftp.close()
         logs.append("config uploaded")
+        if firebase_cfg:
+            logs.append(f"firebase service account uploaded to {fb_remote} (0600)")
+        else:
+            logger.warning("Firebase service account not found locally -- "
+                           "the driver would silently skip Firestore writes")
+            logs.append("warn: firebase service account not configured; "
+                        "Firestore writes will be skipped")
 
         d = _pi_dir(device_id)
         unit = (
@@ -1158,6 +1192,7 @@ async def pipeline_deploy_draft(req: DeployDraftRequest, request: Request):
         write_cmd = (
             f"mkdir -p $HOME/.config/systemd/user && cat > $HOME/.config/systemd/user/{service} << 'SCV_UNIT_EOF'\n"
             f"{unit}\nSCV_UNIT_EOF\n"
+            f"(loginctl enable-linger \"$USER\" 2>/dev/null || true) && "
             f"systemctl --user daemon-reload && "
             f"systemctl --user enable --now {service} && "
             f"systemctl --user restart {service} && sleep 1 && "
@@ -1572,15 +1607,63 @@ async def undeploy(req: UndeployRequest, request: Request):
 
 
 @app.get("/deploy/status/{device_id}", response_model=DeployStatus)
-async def deploy_status(device_id: str, request: Request):
+async def deploy_status(device_id: str, request: Request,
+                        pi_host: str = "ssh.labertus.online", pi_port: int = 22,
+                        pi_user: str = "admin"):
+    """Check the real service state and recent journal lines over SSH.
+
+    Checks the systemd --user unit, and the system unit too when passwordless
+    sudo is available on the Pi.
+    """
     verify_api_key(request)
-    """Check deployment status of a device."""
-    # TODO: Implement status check via SSH
+    _validate_device_id(device_id)
+    service = f"scv-water-{device_id}.service"
+    status = "unknown"
+    logs: list[str] = []
+    ssh = None
+    try:
+        ssh = _get_ssh_client(host=pi_host, port=pi_port, username=pi_user)
+        cmd = (
+            f'echo "USER_STATE=$(systemctl --user is-active {service} 2>/dev/null || true)"; '
+            f'if sudo -n true 2>/dev/null; then '
+            f'echo "SYSTEM_STATE=$(systemctl is-active {service} 2>/dev/null || true)"; fi; '
+            f'journalctl --user -u {service} -n 15 --no-pager 2>/dev/null || true'
+        )
+        out, err, rc = _exec_command(ssh, cmd, timeout=30)
+        states: dict[str, str] = {}
+        journal: list[str] = []
+        for line in out.splitlines():
+            if line.startswith("USER_STATE="):
+                states["user"] = line.split("=", 1)[1].strip()
+            elif line.startswith("SYSTEM_STATE="):
+                states["system"] = line.split("=", 1)[1].strip()
+            else:
+                journal.append(line)
+        values = {v for v in states.values() if v}
+        if "active" in values:
+            status = "running"
+        elif "activating" in values or "reloading" in values:
+            status = "deploying"
+        elif "failed" in values:
+            status = "failed"
+        elif values:
+            status = "stopped"
+        state_line = " ".join(f"{k}={v}" for k, v in sorted(states.items())) or "no systemd unit found"
+        logs.append(state_line)
+        if err.strip():
+            logs.append(f"stderr: {err.strip()[-300:]}")
+        logs.extend(journal[-15:])
+    except Exception as e:  # noqa: BLE001 - report, do not 500 the status probe
+        logger.exception("deploy status check failed")
+        logs.append(f"status check failed: {e}")
+    finally:
+        if ssh:
+            ssh.close()
     return DeployStatus(
         device_id=device_id,
-        status="unknown",
+        status=status,
         last_deployed=None,
-        logs=["Status check not yet implemented"],
+        logs=logs,
     )
 
 

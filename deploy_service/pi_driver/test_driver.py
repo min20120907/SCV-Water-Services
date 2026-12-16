@@ -70,6 +70,47 @@ def test_full_read_path():
     assert abs(out["humidity"] - TGT_H) < 0.05, out
 
 
+class FakeGpio:
+    instances = []
+
+    def __init__(self, chip=0):
+        self.chip = chip
+        self.closed = False
+        FakeGpio.instances.append(self)
+
+    def input(self, pin, pull=True):
+        pass
+
+    def callback(self, pin, edge, cb):
+        pass
+
+    def _edge_ts_ns(self, ts):
+        return ts
+
+    def _close(self):
+        self.closed = True
+
+
+def test_yf_s201_gpio_lifecycle():
+    """Polling must reuse ONE gpiochip handle, and verify() must close its own."""
+    real = drv._Gpio
+    drv._Gpio = FakeGpio
+    FakeGpio.instances = []
+    drv._YF_Q.clear()
+    try:
+        cfg = {"pins": {"flow": 17}, "bus": 0}
+        drv._yf_s201(cfg)
+        drv._yf_s201(cfg)  # second poll: must NOT open another gpiochip handle
+        assert len(FakeGpio.instances) == 1, len(FakeGpio.instances)
+        assert FakeGpio.instances[0].closed is False
+        drv._yf_s201_verify(cfg)  # opens its own handle and must close it
+        assert len(FakeGpio.instances) == 2, len(FakeGpio.instances)
+        assert FakeGpio.instances[-1].closed is True
+    finally:
+        drv._YF_Q.clear()
+        drv._Gpio = real
+
+
 def test_selftest_contract():
     r = drv.run_selftest({"device_id": "X", "type": "nope"})
     assert r["ok"] is False and r["error"] == drv.BAD_CODE, r
