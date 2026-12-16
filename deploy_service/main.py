@@ -756,17 +756,39 @@ def _pi_dir(device_id: str) -> str:
     return f'$HOME/scv_water_sensors/{device_id}'
 
 
+_DEVICE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+
+
+def _validate_device_id(device_id: str) -> str:
+    """device_id is interpolated into remote shell commands and paths, so it
+    must never carry shell metacharacters or path traversal."""
+    if not _DEVICE_ID_RE.match(device_id or "") or ".." in device_id:
+        raise HTTPException(status_code=400, detail=f"invalid device_id: {device_id!r}")
+    return device_id
+
+
 def _pi_setup_command(device_id: str) -> str:
-    """Create the per-device dir, venv and deps (idempotent; deps marker)."""
+    """Create the per-device dir and point its venv at ONE shared venv.
+
+    A full venv with firebase-admin is ~85 MB on the Pi, so a per-device venv
+    for every new device_id (each research run used to mint a random one) fills
+    the SD card. The shared venv is created once; every device symlinks to it,
+    and an existing full per-device venv is consolidated into it. Idempotent.
+    """
     d = _pi_dir(device_id)
     return (
-        'set -e; mkdir -p ' + d + '; cd ' + d + '; '
-        'if [ ! -d venv ] && [ -d ~/scv_water_sensors/venv ]; then ln -s ~/scv_water_sensors/venv venv; fi; '
-        'if [ ! -x venv/bin/python ]; then python3 -m venv venv; fi; '
-        'if [ ! -f .deps_ok ] && [ ! -L venv ]; then '
-        'venv/bin/pip install --quiet smbus2 lgpio RPi.GPIO google-cloud-firestore firebase-admin '
+        'set -e; mkdir -p ' + d + '; '
+        'S=~/scv_water_sensors/venv; '
+        'if [ ! -x "$S/bin/python" ]; then python3 -m venv "$S"; fi; '
+        '"$S/bin/python" -c "import sys" || { echo SHARED_VENV_BROKEN; exit 1; }; '
+        'if [ ! -f "$S/.deps_ok" ]; then '
+        '"$S/bin/pip" install --quiet smbus2 lgpio RPi.GPIO google-cloud-firestore firebase-admin '
         '|| echo "  warn: some pip deps unavailable"; '
-        'touch .deps_ok; fi; '
+        'touch "$S/.deps_ok"; fi; '
+        'cd ' + d + '; '
+        'if [ -e venv ] && [ ! -L venv ]; then rm -rf venv; fi; '
+        'ln -sfn "$S" venv; '
+        '[ -x venv/bin/python ] || { echo SETUP_FAIL; exit 1; }; '
         'echo SETUP_OK'
     )
 
@@ -885,7 +907,17 @@ async def pipeline_research(req: ResearchRequest, request: Request):
 
     mode = "research" if (req.force_research or sd.normalise_model(req.model)[0] is None) else "catalog"
     norm_type = sd.normalise_model(req.model)[1]
-    device_id = req.device_id or f"{norm_type.upper()}_{secrets.token_hex(2).upper()}"
+    # Reuse the id of an existing registry entry for the same model+site: a
+    # fresh random id per run would orphan the previous device dir (and its venv).
+    device_id = req.device_id or ""
+    if not device_id:
+        for did, entry in sd.load_json(sd.RESEARCH_REGISTRY_PATH, {}).items():
+            if entry.get("model") == req.model and entry.get("site_id") == req.site_id:
+                device_id = did
+                break
+    if not device_id:
+        device_id = f"{norm_type.upper()}_{secrets.token_hex(2).upper()}"
+    _validate_device_id(device_id)
 
     logs: list[str] = []
     code = ""
@@ -1066,6 +1098,7 @@ async def pipeline_deploy_draft(req: DeployDraftRequest, request: Request):
                 break
     if not device_id:
         raise HTTPException(status_code=400, detail="device_id (or model+site_id) is required")
+    _validate_device_id(device_id)
     entry = reg.get(device_id)
     if entry is None:
         raise HTTPException(status_code=404,
@@ -1407,6 +1440,7 @@ def _load_firebase_config() -> dict:
 @app.post("/deploy", response_model=DeployResponse)
 async def deploy(req: DeployRequest, request: Request):
     verify_api_key(request)
+    _validate_device_id(req.device_id)
     logger.info(f"Deploy request: device={req.device_id}, host={req.pi_host}")
 
     # Auto-load Firebase config if not provided
@@ -1489,6 +1523,7 @@ class UndeployRequest(BaseModel):
 @app.post("/undeploy")
 async def undeploy(req: UndeployRequest, request: Request):
     verify_api_key(request)
+    _validate_device_id(req.device_id)
     ssh = None
     logs = []
     try:
@@ -1503,6 +1538,9 @@ async def undeploy(req: UndeployRequest, request: Request):
         systemctl --user disable scv-water-{req.device_id}.service 2>/dev/null || true
         rm -f $HOME/.config/systemd/user/scv-water-{req.device_id}.service
         rm -f $HOME/scv_water_sensors/sensor_driver_{req.device_id}.py
+        # the per-device dir only holds driver.py/config.json and a venv symlink;
+        # rm -rf on the symlink removes the link, never the shared venv target
+        rm -rf $HOME/scv_water_sensors/{req.device_id}
         systemctl --user daemon-reload 2>/dev/null || true
         if sudo -n true 2>/dev/null; then
             sudo systemctl stop scv-water-{req.device_id}.service 2>/dev/null || true
