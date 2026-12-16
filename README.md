@@ -56,6 +56,8 @@ Key endpoints:
 | `GET / POST /hardware/inspect` | Inspect a Pi's running sensors, USB and I2C devices over SSH |
 | `POST /register` / `GET /registered` | Register / list devices |
 | `GET /scan` | Discover Pis on the network (mDNS + ARP) |
+| `POST /agent/deploy` | Queue a headless OpenCode deployment; returns `job_id` immediately |
+| `GET /agent/jobs/{job_id}` | Read a `deploy_jobs/{job_id}` document (Firestore, memory fallback) |
 
 All endpoints require `X-API-Key`, defaulting to `scv-water-2026-secure-key`
 (override with `SCV_WATER_API_KEY`).
@@ -115,6 +117,30 @@ cd deploy_service/test/pi-sim && ./run.sh up
 userland; it exercises the real deployment path without hardware (the GPIO
 header is the honest limit – wiring still needs a real Pi).
 
+### Async agent deployment (phone → OpenCode → Firestore)
+
+`POST /agent/deploy` takes the sensor description and target, writes a
+`deploy_jobs/{job_id}` document, starts a background thread and returns at
+once. The thread runs `opencode run` with the deployment spec in
+`deploy_service/skills/pi-sensor-deploy.md`, streams its output, and mirrors
+progress into Firestore every few seconds (last 3000 characters).
+
+A Flutter client can listen to `deploy_jobs/{job_id}`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `job_id` | string | `JOB_...` |
+| `device_id` | string | target device id |
+| `model` | string | requested sensor model |
+| `site_id` | string | target site |
+| `status` | string | `queued` → `running` → `completed` / `failed` |
+| `step` | string | human-readable current step |
+| `logs_tail` | string | last 3000 chars of OpenCode output |
+| `verified` | bool | set at the end: strict acceptance gate passed |
+| `exit_code` | int | set at the end |
+| `firebase_synced` | bool | service account was synced to the Pi |
+| `updated_at` | string | ISO-8601 timestamp |
+
 ## Prophet service
 
 Replaces LLM curve guessing with real time-series forecasting.
@@ -156,6 +182,7 @@ See `pi_image/README.md`.
 ## Documentation
 
 - `DEMO_SCENARIOS.md` – sensors, valves, scenarios, daily timeline, twin rules
+- `deploy_service/skills/pi-sensor-deploy.md` – OpenCode Pi sensor deployment spec
 - `wiring_gen/README.md` – wiring generator pipeline
 - `pi_image/README.md` – Pi provisioning and remote control
 - `scv_water_dashboard/README.md`, `scv_water_emu/README.md` – Flutter apps

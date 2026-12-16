@@ -12,6 +12,9 @@ import os
 import json
 import base64
 import re
+import signal
+import subprocess
+import threading
 import time
 import urllib.request
 import logging
@@ -1145,6 +1148,12 @@ async def pipeline_deploy_draft(req: DeployDraftRequest, request: Request):
 
         import tempfile as _tf
         firebase_cfg = _load_firebase_config()
+        if firebase_cfg and not _firebase_config_is_usable(firebase_cfg):
+            logger.warning("local Firebase service account is a placeholder/invalid -- "
+                           "NOT uploading it to the Pi")
+            logs.append("warn: local Firebase service account invalid; "
+                        "keeping the Pi's existing credential")
+            firebase_cfg = {}
         fb_remote = ""
         with _tf.TemporaryDirectory() as td:
             sftp = ssh.open_sftp()
@@ -1472,6 +1481,27 @@ def _load_firebase_config() -> dict:
     return {}
 
 
+def _firebase_config_is_usable(cfg: dict) -> bool:
+    """True only for a real service account: structural checks + a parseable
+    private key. Placeholder files (e.g. project_id "sim-only") must never be
+    shipped to a Pi and overwrite a working credential there."""
+    if not cfg or cfg.get("type") != "service_account":
+        return False
+    if not cfg.get("project_id") or not cfg.get("client_email"):
+        return False
+    key = cfg.get("private_key") or ""
+    if "BEGIN PRIVATE KEY" not in key:
+        return False
+    try:
+        from cryptography.hazmat.primitives import serialization
+        serialization.load_pem_private_key(key.encode(), password=None)
+    except ImportError:
+        return True  # cannot validate locally; structural checks passed
+    except Exception:  # noqa: BLE001 - unparseable key
+        return False
+    return True
+
+
 @app.post("/deploy", response_model=DeployResponse)
 async def deploy(req: DeployRequest, request: Request):
     verify_api_key(request)
@@ -1665,6 +1695,323 @@ async def deploy_status(device_id: str, request: Request,
         last_deployed=None,
         logs=logs,
     )
+
+
+# ---------------------------------------------------------------------------
+# Async agent deployment: HTTPS trigger -> background OpenCode -> Firestore
+# ---------------------------------------------------------------------------
+SKILL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "skills", "pi-sensor-deploy.md")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OPENCODE_BIN = os.environ.get("SCV_OPENCODE_BIN", "opencode")
+AGENT_TIMEOUT_S = int(os.environ.get("SCV_AGENT_TIMEOUT", "600"))
+AGENT_PUSH_INTERVAL_S = float(os.environ.get("SCV_AGENT_PUSH_INTERVAL", "5"))
+AGENT_LOG_TAIL = 3000
+
+_agent_jobs: dict = {}
+_agent_jobs_lock = threading.Lock()
+_fs_token_cache = {"token": "", "exp": 0.0}
+
+
+def _fs_project_id() -> str:
+    cfg = _load_firebase_config()
+    if _firebase_config_is_usable(cfg):
+        return cfg["project_id"]
+    return _get_web_firebase_credentials()[0]
+
+
+def _fs_access_token() -> str:
+    """Short-lived OAuth token from the local service account; '' if unavailable."""
+    cfg = _load_firebase_config()
+    if not _firebase_config_is_usable(cfg):
+        return ""
+    now = time.time()
+    if _fs_token_cache["token"] and now < _fs_token_cache["exp"] - 60:
+        return _fs_token_cache["token"]
+    try:
+        from google.auth.transport.requests import Request as _GoogleRequest
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_info(
+            cfg, scopes=["https://www.googleapis.com/auth/datastore"])
+        creds.refresh(_GoogleRequest())
+        _fs_token_cache.update(token=creds.token, exp=now + 3000)
+        return creds.token
+    except Exception as e:  # noqa: BLE001 - fall back to the web API key
+        logger.warning(f"Firestore OAuth unavailable ({e}); falling back to web API key")
+        return ""
+
+
+def _fs_request(method: str, path: str, body: Optional[dict] = None) -> dict:
+    """Firestore REST call: service-account OAuth first, web API key fallback."""
+    url = (f"https://firestore.googleapis.com/v1/projects/{_fs_project_id()}"
+           f"/databases/(default)/documents/{path}")
+    headers = {"Content-Type": "application/json"}
+    token = _fs_access_token()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    else:
+        _, key = _get_web_firebase_credentials()
+        if not key:
+            raise RuntimeError("no Firestore credentials (service account or web API key)")
+        url += f"?key={key}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=15) as res:
+        raw = res.read()
+    return json.loads(raw) if raw else {}
+
+
+def _fs_encode(value):
+    if isinstance(value, bool):
+        return {"booleanValue": value}
+    if isinstance(value, int):
+        return {"integerValue": str(value)}
+    if isinstance(value, float):
+        return {"doubleValue": value}
+    if value is None:
+        return {"nullValue": None}
+    return {"stringValue": str(value)}
+
+
+def _fs_decode(field: dict):
+    for key in ("stringValue", "booleanValue", "doubleValue", "timestampValue"):
+        if key in field:
+            return field[key]
+    if "integerValue" in field:
+        return int(field["integerValue"])
+    if "nullValue" in field:
+        return None
+    if "mapValue" in field:
+        return {k: _fs_decode(v) for k, v in (field["mapValue"].get("fields") or {}).items()}
+    return None
+
+
+def _fs_write_job(job: dict) -> bool:
+    """Upsert deploy_jobs/{job_id}. Mocked in tests; never raises."""
+    try:
+        _fs_request("PATCH", f"deploy_jobs/{job['job_id']}",
+                    {"fields": {k: _fs_encode(v) for k, v in job.items()}})
+        return True
+    except Exception as e:  # noqa: BLE001 - job progress must not crash on FS outage
+        logger.warning(f"deploy_jobs write failed: {e}")
+        return False
+
+
+def _fs_read_job(job_id: str) -> Optional[dict]:
+    """Read deploy_jobs/{job_id}; None when missing or unreachable. Mocked in tests."""
+    try:
+        doc = _fs_request("GET", f"deploy_jobs/{job_id}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"deploy_jobs read failed: {e}")
+        return None
+    return {k: _fs_decode(v) for k, v in (doc.get("fields") or {}).items()}
+
+
+def _update_job(job_id: str, **fields) -> dict:
+    """Merge fields into the in-memory job and mirror the whole doc to Firestore."""
+    with _agent_jobs_lock:
+        job = _agent_jobs.setdefault(job_id, {"job_id": job_id})
+        job.update(fields)
+        job["updated_at"] = datetime.now().isoformat()
+        snapshot = dict(job)
+    _fs_write_job(snapshot)
+    return snapshot
+
+
+def _sync_firebase_to_pi(pi_host: str, pi_port: int, pi_user: str) -> str:
+    """Ensure the Pi has the Firebase service account at 0600.
+
+    Returns the remote path on success, "" when there is no local credential or
+    the sync failed (the job records that and OpenCode must handle it).
+    """
+    cfg = _load_firebase_config()
+    if not cfg:
+        logger.warning("no local Firebase service account to sync to the Pi")
+        return ""
+    if not _firebase_config_is_usable(cfg):
+        logger.warning("local Firebase service account is a placeholder/invalid -- "
+                       "not syncing it to the Pi")
+        return ""
+    ssh = None
+    try:
+        ssh = _get_ssh_client(host=pi_host, port=pi_port, username=pi_user)
+        _exec_command(ssh, 'mkdir -p $HOME/.config/scv_water && '
+                           'chmod 700 $HOME/.config/scv_water', timeout=30)
+        sftp = ssh.open_sftp()
+        remote = sftp.normalize(".") + "/.config/scv_water/firebase_service_account.json"
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as td:
+            local = os.path.join(td, "firebase_service_account.json")
+            with open(local, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+            sftp.put(local, remote)
+        sftp.chmod(remote, 0o600)
+        sftp.close()
+        return remote
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Firebase credential sync to {pi_host} failed: {e}")
+        return ""
+    finally:
+        if ssh:
+            ssh.close()
+
+
+class AgentDeployRequest(BaseModel):
+    model: str
+    site_id: str
+    site_name: str = ""
+    place: str = ""
+    device_id: Optional[str] = None
+    pi_host: str = "ssh.labertus.online"
+    pi_port: int = 22
+    pi_user: str = "admin"
+
+
+def _build_agent_prompt(req: AgentDeployRequest, device_id: str) -> str:
+    try:
+        with open(SKILL_PATH, encoding="utf-8") as f:
+            skill = f.read()
+    except OSError as e:
+        skill = f"(missing skill spec {SKILL_PATH}: {e})"
+    return (
+        "你是 SCV Water 的自動化部署代理。請嚴格遵守以下部署規範完成本次任務。\n\n"
+        f"{skill}\n\n"
+        "## 本次任務參數\n"
+        f"- model: {req.model}\n"
+        f"- site_id: {req.site_id}\n"
+        f"- site_name: {req.site_name}\n"
+        f"- place: {req.place}\n"
+        f"- device_id: {device_id}\n"
+        f"- pi_host: {req.pi_host}\n"
+        f"- pi_port: {req.pi_port}\n"
+        f"- pi_user: {req.pi_user}\n\n"
+        "最後一行必須輸出單行 JSON：\n"
+        'SCV_RESULT: {"verified": true|false, "device_id": "' + device_id + '", "message": "..."}\n'
+        "只有驗收閘門全部通過時 verified 才能為 true。"
+    )
+
+
+def _parse_agent_result(text: str) -> bool:
+    """Read the final `SCV_RESULT: {...}` line; false unless it says verified."""
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if line.startswith("SCV_RESULT:"):
+            try:
+                return bool(json.loads(line[len("SCV_RESULT:"):].strip()).get("verified"))
+            except (ValueError, AttributeError):
+                return False
+    return False
+
+
+def _run_agent_job(job_id: str, prompt: str, pi_host: str, pi_port: int, pi_user: str) -> None:
+    """Background worker: run headless OpenCode and mirror progress to Firestore."""
+    _update_job(job_id, status="running", step="同步 Firebase 憑證到樹莓派")
+    fb_remote = _sync_firebase_to_pi(pi_host, pi_port, pi_user)
+    _update_job(job_id, step="OpenCode 正在研究、開發並部署驅動",
+                firebase_synced=bool(fb_remote))
+
+    tail = ""
+    exit_code = None
+    verified = False
+    timed_out = {"v": False}
+    timer = None
+    try:
+        proc = subprocess.Popen(
+            [OPENCODE_BIN, "run", prompt],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, cwd=REPO_ROOT,
+            start_new_session=True,  # own process group, so timeout kills children too
+        )
+
+        def _on_timeout():
+            timed_out["v"] = True
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:  # noqa: BLE001
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        timer = threading.Timer(AGENT_TIMEOUT_S, _on_timeout)
+        timer.daemon = True
+        timer.start()
+
+        last_push = 0.0
+        for line in proc.stdout or []:
+            tail = (tail + line)[-AGENT_LOG_TAIL:]
+            now = time.time()
+            if now - last_push >= AGENT_PUSH_INTERVAL_S:
+                _update_job(job_id, logs_tail=tail)
+                last_push = now
+        exit_code = proc.wait()
+        verified = _parse_agent_result(tail) and not timed_out["v"]
+    except Exception as e:  # noqa: BLE001 - the job must still reach a terminal state
+        logger.exception("agent job crashed")
+        tail = (tail + f"\n[agent job error] {e}")[-AGENT_LOG_TAIL:]
+    finally:
+        if timer is not None:
+            timer.cancel()
+
+    ok = exit_code == 0 and verified
+    _update_job(
+        job_id,
+        status="completed" if ok else "failed",
+        verified=verified,
+        exit_code=exit_code,
+        step="部署完成" if ok else ("逾時" if timed_out["v"] else "部署失敗"),
+        logs_tail=tail,
+    )
+
+
+def _start_agent_job(job_id: str, prompt: str, pi_host: str, pi_port: int,
+                     pi_user: str) -> threading.Thread:
+    t = threading.Thread(target=_run_agent_job,
+                         args=(job_id, prompt, pi_host, pi_port, pi_user),
+                         daemon=True, name=f"agent-{job_id}")
+    t.start()
+    return t
+
+
+@app.post("/agent/deploy")
+async def agent_deploy(req: AgentDeployRequest, request: Request):
+    """Queue a headless OpenCode deployment; returns immediately with a job id."""
+    verify_api_key(request)
+    device_id = req.device_id or f"AGENT_{secrets.token_hex(2).upper()}"
+    _validate_device_id(device_id)
+    job_id = f"JOB_{secrets.token_hex(4).upper()}"
+    job = {
+        "job_id": job_id,
+        "device_id": device_id,
+        "model": req.model,
+        "site_id": req.site_id,
+        "status": "queued",
+        "step": "準備啟動 OpenCode",
+        "logs_tail": "",
+        "updated_at": datetime.now().isoformat(),
+    }
+    with _agent_jobs_lock:
+        _agent_jobs[job_id] = job
+    _fs_write_job(job)
+    prompt = _build_agent_prompt(req, device_id)
+    _start_agent_job(job_id, prompt, req.pi_host, req.pi_port, req.pi_user)
+    return {"success": True, "job_id": job_id, "device_id": device_id}
+
+
+@app.get("/agent/jobs/{job_id}")
+async def agent_job_status(job_id: str, request: Request):
+    """Fallback query of deploy_jobs/{job_id} (Firestore first, memory if down)."""
+    verify_api_key(request)
+    if not re.match(r"^JOB_[A-Za-z0-9]+$", job_id):
+        raise HTTPException(status_code=400, detail=f"invalid job_id: {job_id!r}")
+    doc = _fs_read_job(job_id)
+    if doc is None:
+        with _agent_jobs_lock:
+            cached = _agent_jobs.get(job_id)
+            doc = dict(cached) if cached else None
+    if doc is None:
+        raise HTTPException(status_code=404, detail=f"job {job_id} not found")
+    return doc
 
 
 # ---------------------------------------------------------------------------
