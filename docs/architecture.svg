@@ -119,12 +119,12 @@
   </g>
   <text class="card-title" x="880" y="119">Flutter Apps</text>
   <g class="tag">
-    <rect x="848" y="130" width="64" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
-    <text x="880" y="142" text-anchor="middle" fill="#6d28d9">Dashboard</text>
-    <rect x="848" y="151" width="52" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
-    <text x="874" y="163" text-anchor="middle" fill="#6d28d9">Mobile</text>
-    <rect x="848" y="172" width="60" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
-    <text x="878" y="184" text-anchor="middle" fill="#6d28d9">Emulator</text>
+    <rect x="880" y="130" width="64" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
+    <text x="912" y="142" text-anchor="middle" fill="#6d28d9">Dashboard</text>
+    <rect x="880" y="151" width="52" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
+    <text x="906" y="163" text-anchor="middle" fill="#6d28d9">Mobile</text>
+    <rect x="880" y="172" width="60" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
+    <text x="910" y="184" text-anchor="middle" fill="#6d28d9">Emulator</text>
   </g>
 
   <!-- ============ bottom row ============ -->
