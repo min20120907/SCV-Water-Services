@@ -4,24 +4,7 @@ End-to-end smart household water monitoring and control: real sensors on a
 Raspberry Pi publish to Firestore, Flutter apps visualise them, and a set of
 FastAPI/Python services research, verify, deploy and simulate the hardware.
 
-```
- Sensors (I2C / GPIO / UART)
-        │
-        ▼
- ┌─────────────────┐      ┌──────────────┐      ┌─────────────────────┐
- │ pi_driver.py    │─────▶│  Firestore   │─────▶│ Flutter dashboard   │
- │ on Raspberry Pi │      │  readings /  │      │ mobile app / emu    │
- └─────────────────┘      │  sites /     │      └─────────────────────┘
-        ▲                 │  sensors     │
-        │ SSH             └──────────────┘
- ┌─────────────────┐             ▲
- │ Deploy Service  │─────────────┘ schema registration
- │ (FastAPI, 8767) │  LLM research → driver codegen → on-Pi selftest
- └─────────────────┘
-
- Prophet Service (8765) · time-series forecasts
- Digital Twin   (8105) · physics simulation & scenarios
-```
+![SCV Water Services architecture](docs/architecture.svg)
 
 ## Repository layout
 

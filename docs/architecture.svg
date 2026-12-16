@@ -1,0 +1,209 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 600" width="1040" height="600" role="img" aria-labelledby="svgTitle svgDesc">
+  <title id="svgTitle">SCV Water Services architecture</title>
+  <desc id="svgDesc">Sensors on a Raspberry Pi publish readings to Firestore, Flutter apps consume them, and the deploy, prophet and digital twin services support the system.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fbff"/>
+      <stop offset="1" stop-color="#e9f4fb"/>
+    </linearGradient>
+    <linearGradient id="drop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#0369a1"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arr-data" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arr-ctrl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="arr-prophet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#ec4899"/>
+    </marker>
+    <marker id="arr-twin" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#06b6d4"/>
+    </marker>
+    <style>
+      .card-title { font: 600 14.5px 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif; fill: #0f172a; }
+      .card-sub   { font: 400 12px 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif; fill: #64748b; }
+      .tag        { font: 500 10.5px 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif; }
+      .lbl        { font: 500 11px 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif; fill: #475569; paint-order: stroke; stroke: #f4f9fd; stroke-width: 4px; stroke-linejoin: round; }
+      .legend     { font: 500 11.5px 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+
+  <!-- canvas -->
+  <rect x="0.5" y="0.5" width="1039" height="599" rx="20" fill="url(#bg)" stroke="#d8e6f0"/>
+
+  <!-- header -->
+  <path d="M40,28 C46,36 50,41 50,46 A10,10 0 0 1 30,46 C30,41 34,36 40,28 Z" fill="url(#drop)"/>
+  <text x="62" y="45" style="font: 700 22px 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" fill="#0f172a">SCV Water Services</text>
+  <text x="62" y="64" style="font: 400 12px 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" fill="#64748b">Smart household water monitoring &amp; control</text>
+
+  <!-- ============ arrows (drawn under the cards) ============ -->
+  <!-- data flow, top row -->
+  <line x1="224" y1="140" x2="279" y2="140" stroke="#0284c7" stroke-width="2" marker-end="url(#arr-data)"/>
+  <line x1="520" y1="140" x2="575" y2="140" stroke="#0284c7" stroke-width="2" marker-end="url(#arr-data)"/>
+  <line x1="760" y1="140" x2="815" y2="140" stroke="#0284c7" stroke-width="2" marker-end="url(#arr-data)"/>
+  <text class="lbl" x="552" y="131" text-anchor="middle">writes</text>
+  <text class="lbl" x="792" y="131" text-anchor="middle">live data</text>
+
+  <!-- control / api links -->
+  <line x1="200" y1="344" x2="374" y2="203" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arr-ctrl)"/>
+  <line x1="360" y1="344" x2="652" y2="203" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arr-ctrl)"/>
+  <line x1="620" y1="344" x2="852" y2="203" stroke="#ec4899" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arr-prophet)"/>
+  <line x1="880" y1="344" x2="952" y2="203" stroke="#06b6d4" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arr-twin)"/>
+  <text class="lbl" x="288" y="272" text-anchor="middle">SSH · deploy · selftest</text>
+  <text class="lbl" x="508" y="272" text-anchor="middle">registers schema</text>
+  <text class="lbl" x="738" y="272" text-anchor="middle">forecasts</text>
+  <text class="lbl" x="918" y="272" text-anchor="middle">scenario rules</text>
+
+  <!-- ============ top row ============ -->
+  <!-- Sensors -->
+  <g filter="url(#shadow)">
+    <rect x="32" y="86" width="192" height="108" rx="14" fill="#ffffff" stroke="#10b981" stroke-opacity="0.28" stroke-width="1.5"/>
+  </g>
+  <circle cx="64" cy="122" r="17" fill="#10b981" fill-opacity="0.12"/>
+  <g stroke="#10b981" stroke-width="1.8" stroke-linecap="round">
+    <rect x="56" y="114" width="16" height="16" rx="3" fill="none"/>
+    <rect x="61" y="119" width="6" height="6" rx="1" fill="#10b981" stroke="none"/>
+    <line x1="52" y1="118" x2="56" y2="118"/><line x1="52" y1="122" x2="56" y2="122"/><line x1="52" y1="126" x2="56" y2="126"/>
+    <line x1="72" y1="118" x2="76" y2="118"/><line x1="72" y1="122" x2="76" y2="122"/><line x1="72" y1="126" x2="76" y2="126"/>
+    <line x1="60" y1="110" x2="60" y2="114"/><line x1="64" y1="110" x2="64" y2="114"/><line x1="68" y1="110" x2="68" y2="114"/>
+    <line x1="60" y1="130" x2="60" y2="134"/><line x1="64" y1="130" x2="64" y2="134"/><line x1="68" y1="130" x2="68" y2="134"/>
+  </g>
+  <text class="card-title" x="88" y="119">Sensors</text>
+  <text class="card-sub" x="88" y="138">I2C · GPIO · UART</text>
+
+  <!-- Raspberry Pi -->
+  <g filter="url(#shadow)">
+    <rect x="288" y="86" width="232" height="108" rx="14" fill="#ffffff" stroke="#0d9488" stroke-opacity="0.28" stroke-width="1.5"/>
+  </g>
+  <circle cx="320" cy="122" r="17" fill="#0d9488" fill-opacity="0.12"/>
+  <g stroke="#0d9488" stroke-width="1.8" stroke-linecap="round" fill="none">
+    <rect x="311" y="113" width="18" height="18" rx="3"/>
+    <circle cx="320" cy="122" r="4" fill="#0d9488" stroke="none"/>
+    <circle cx="315" cy="117" r="1.2" fill="#0d9488" stroke="none"/>
+    <circle cx="325" cy="117" r="1.2" fill="#0d9488" stroke="none"/>
+    <circle cx="315" cy="127" r="1.2" fill="#0d9488" stroke="none"/>
+    <circle cx="325" cy="127" r="1.2" fill="#0d9488" stroke="none"/>
+  </g>
+  <text class="card-title" x="344" y="119">Raspberry Pi</text>
+  <text class="card-sub" x="344" y="138">Zero 2 W · pi_driver.py</text>
+
+  <!-- Firestore -->
+  <g filter="url(#shadow)">
+    <rect x="584" y="86" width="176" height="108" rx="14" fill="#ffffff" stroke="#2563eb" stroke-opacity="0.28" stroke-width="1.5"/>
+  </g>
+  <circle cx="616" cy="122" r="17" fill="#2563eb" fill-opacity="0.12"/>
+  <g stroke="#2563eb" stroke-width="1.8" fill="none">
+    <ellipse cx="616" cy="115" rx="8" ry="3.5"/>
+    <path d="M608,115 V128 A8,3.5 0 0 0 624,128 V115"/>
+    <path d="M608,121.5 A8,3.5 0 0 0 624,121.5"/>
+  </g>
+  <text class="card-title" x="640" y="119">Firestore</text>
+  <text class="card-sub" x="640" y="138">readings · sites</text>
+  <text class="card-sub" x="640" y="153">sensors</text>
+
+  <!-- Flutter Apps -->
+  <g filter="url(#shadow)">
+    <rect x="824" y="86" width="184" height="108" rx="14" fill="#ffffff" stroke="#8b5cf6" stroke-opacity="0.28" stroke-width="1.5"/>
+  </g>
+  <circle cx="856" cy="122" r="17" fill="#8b5cf6" fill-opacity="0.12"/>
+  <g stroke="#8b5cf6" stroke-width="1.8" fill="none" stroke-linecap="round">
+    <rect x="849" y="111" width="14" height="22" rx="3"/>
+    <line x1="853" y1="128" x2="859" y2="128"/>
+  </g>
+  <text class="card-title" x="880" y="119">Flutter Apps</text>
+  <g class="tag">
+    <rect x="848" y="130" width="64" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
+    <text x="880" y="142" text-anchor="middle" fill="#6d28d9">Dashboard</text>
+    <rect x="848" y="151" width="52" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
+    <text x="874" y="163" text-anchor="middle" fill="#6d28d9">Mobile</text>
+    <rect x="848" y="172" width="60" height="17" rx="8.5" fill="#8b5cf6" fill-opacity="0.1" stroke="#8b5cf6" stroke-opacity="0.25"/>
+    <text x="878" y="184" text-anchor="middle" fill="#6d28d9">Emulator</text>
+  </g>
+
+  <!-- ============ bottom row ============ -->
+  <!-- Deploy Service -->
+  <g filter="url(#shadow)">
+    <rect x="32" y="344" width="360" height="140" rx="14" fill="#ffffff" stroke="#f59e0b" stroke-opacity="0.32" stroke-width="1.5"/>
+  </g>
+  <circle cx="64" cy="380" r="17" fill="#f59e0b" fill-opacity="0.12"/>
+  <g stroke="#f59e0b" stroke-width="1.8" fill="none" stroke-linecap="round">
+    <rect x="55" y="373" width="18" height="14" rx="2"/>
+    <path d="M59,378 l3,2.5 -3,2.5"/>
+    <line x1="65" y1="383" x2="69" y2="383"/>
+  </g>
+  <text class="card-title" x="88" y="378">Deploy Service</text>
+  <text class="card-sub" x="88" y="397">FastAPI · :8767</text>
+  <g class="tag">
+    <rect x="56" y="414" width="76" height="20" rx="10" fill="#f59e0b" fill-opacity="0.1" stroke="#f59e0b" stroke-opacity="0.25"/>
+    <text x="94" y="428" text-anchor="middle" fill="#b45309">LLM research</text>
+    <rect x="140" y="414" width="87" height="20" rx="10" fill="#f59e0b" fill-opacity="0.1" stroke="#f59e0b" stroke-opacity="0.25"/>
+    <text x="183.5" y="428" text-anchor="middle" fill="#b45309">driver codegen</text>
+    <rect x="235" y="414" width="87" height="20" rx="10" fill="#f59e0b" fill-opacity="0.1" stroke="#f59e0b" stroke-opacity="0.25"/>
+    <text x="278.5" y="428" text-anchor="middle" fill="#b45309">on-Pi selftest</text>
+    <rect x="56" y="442" width="76" height="20" rx="10" fill="#f59e0b" fill-opacity="0.1" stroke="#f59e0b" stroke-opacity="0.25"/>
+    <text x="94" y="456" text-anchor="middle" fill="#b45309">systemd unit</text>
+    <rect x="140" y="442" width="97" height="20" rx="10" fill="#f59e0b" fill-opacity="0.1" stroke="#f59e0b" stroke-opacity="0.25"/>
+    <text x="188.5" y="456" text-anchor="middle" fill="#b45309">Firestore schema</text>
+  </g>
+
+  <!-- Prophet Service -->
+  <g filter="url(#shadow)">
+    <rect x="456" y="344" width="240" height="140" rx="14" fill="#ffffff" stroke="#ec4899" stroke-opacity="0.3" stroke-width="1.5"/>
+  </g>
+  <circle cx="488" cy="380" r="17" fill="#ec4899" fill-opacity="0.12"/>
+  <g stroke="#ec4899" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="480,387 485,381 490,384 495,375 500,378"/>
+    <circle cx="495" cy="375" r="1.6" fill="#ec4899" stroke="none"/>
+  </g>
+  <text class="card-title" x="512" y="378">Prophet Service</text>
+  <text class="card-sub" x="512" y="397">FastAPI · :8765</text>
+  <rect x="480" y="414" width="118" height="20" rx="10" fill="#ec4899" fill-opacity="0.1" stroke="#ec4899" stroke-opacity="0.25"/>
+  <text class="tag" x="539" y="428" text-anchor="middle" fill="#be185d">time-series forecasts</text>
+  <polyline points="480,463 505,449 528,456 552,436 576,443 600,428 624,433 648,420"
+            fill="none" stroke="#ec4899" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
+  <circle cx="600" cy="428" r="2.6" fill="#ec4899"/>
+  <circle cx="648" cy="420" r="2.6" fill="#ec4899"/>
+
+  <!-- Digital Twin -->
+  <g filter="url(#shadow)">
+    <rect x="760" y="344" width="248" height="140" rx="14" fill="#ffffff" stroke="#06b6d4" stroke-opacity="0.32" stroke-width="1.5"/>
+  </g>
+  <circle cx="792" cy="380" r="17" fill="#06b6d4" fill-opacity="0.12"/>
+  <g stroke="#06b6d4" stroke-width="1.8" fill="none" stroke-linecap="round">
+    <path d="M784,387 A8,8 0 0 1 800,387"/>
+    <line x1="792" y1="387" x2="797" y2="381"/>
+    <circle cx="792" cy="387" r="1.6" fill="#06b6d4" stroke="none"/>
+  </g>
+  <text class="card-title" x="816" y="378">Digital Twin</text>
+  <text class="card-sub" x="816" y="397">HTTP API · :8105</text>
+  <rect x="784" y="414" width="76" height="20" rx="10" fill="#06b6d4" fill-opacity="0.1" stroke="#06b6d4" stroke-opacity="0.28"/>
+  <text class="tag" x="822" y="428" text-anchor="middle" fill="#0e7490">physics model</text>
+  <rect x="868" y="414" width="80" height="20" rx="10" fill="#06b6d4" fill-opacity="0.1" stroke="#06b6d4" stroke-opacity="0.28"/>
+  <text class="tag" x="908" y="428" text-anchor="middle" fill="#0e7490">12 scenarios</text>
+
+  <!-- twin gauge decoration -->
+  <g opacity="0.75">
+    <path d="M900,463 A24,24 0 0 1 948,463" fill="none" stroke="#06b6d4" stroke-width="2" stroke-linecap="round"/>
+    <line x1="924" y1="463" x2="940" y2="447" stroke="#06b6d4" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="924" cy="463" r="2.6" fill="#06b6d4"/>
+  </g>
+
+  <!-- ============ legend ============ -->
+  <g class="legend">
+    <line x1="330" y1="546" x2="368" y2="546" stroke="#0284c7" stroke-width="2" marker-end="url(#arr-data)"/>
+    <text x="378" y="550">data flow</text>
+    <line x1="470" y1="546" x2="508" y2="546" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arr-ctrl)"/>
+    <text x="518" y="550">control / API</text>
+    <line x1="632" y1="546" x2="670" y2="546" stroke="#ec4899" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arr-prophet)"/>
+    <text x="680" y="550">forecast</text>
+    <line x1="756" y1="546" x2="794" y2="546" stroke="#06b6d4" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arr-twin)"/>
+    <text x="804" y="550">simulation</text>
+  </g>
+</svg>
