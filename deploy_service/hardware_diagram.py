@@ -96,8 +96,24 @@ def build_ir(site_id: str, site_name: str, sensors: list[dict[str, Any]]) -> dic
         # Rail vocabulary must match wiring_gen/src/pi_hardware.py RAIL_PINS.
         vcc = "3V3" if stype in {"bme280", "bh1750", "dht22", "ds18b20", "ssd1306",
                                   "mpu6050", "ina219", "gpio_3pin"} else "5V"
-        bcm = None
-        if stype not in {"bme280", "bh1750", "ssd1306", "ina219"}:
+        # Signal pin vocabulary MUST match wiring_gen/src/fritzing_parts.py
+        # STANDARD_PINS — the render crashes on any pin name the generated
+        # part does not have. The IR used to write "SIG" for every GPIO
+        # sensor, which killed DHT22/DS18B20 (DATA), HCSR04 (TRIG/ECHO) and
+        # PIR (OUT) renders; only YF-S201 and the unknown generic part
+        # happened to share the SIG name, so those were the only diagrams
+        # that ever rendered.
+        if stype == "hcsr04":
+            sig_pins = (("TRIG", "GPIO_OUT", "out"), ("ECHO", "GPIO_IN", "in"))
+        elif stype in {"dht22", "ds18b20"}:
+            sig_pins = (("DATA", "GPIO_IN", "in"),)
+        elif stype == "pir":
+            sig_pins = (("OUT", "GPIO_IN", "in"),)
+        else:
+            sig_pins = (("SIG", "GPIO_IN", "in"),)
+
+        pin_bcms: list = []
+        if stype not in {"bme280", "bh1750", "ssd1306", "ina219", "mpu6050"}:
             # Prefer the pin registry shared with the deploy driver so the
             # diagram and the deployed config use the same GPIO (fixes the
             # pool-index collision where the same model always got the same pin).
@@ -106,18 +122,22 @@ def build_ir(site_id: str, site_name: str, sensors: list[dict[str, Any]]) -> dic
                 site_pins = get_site_pins(site_id, stype) or {}
             except Exception:
                 site_pins = {}
-            for pref in ("trig", "signal", "data"):
-                if pref in site_pins:
-                    bcm = site_pins[pref]
-                    break
-            if bcm is None and site_pins:
-                bcm = next(iter(site_pins.values()))
-            if bcm is None:
-                bcm = GPIO_POOL[i] if i < len(GPIO_POOL) else None
+            for k, (pin, _fn, _dirn) in enumerate(sig_pins):
+                key = {"TRIG": "trig", "ECHO": "echo", "DATA": "data",
+                       "OUT": "out"}.get(pin, "signal")
+                bcm = site_pins.get(key)
+                if bcm is None and k == 0:
+                    bcm = site_pins.get("signal")
+                if bcm is None and k == 0 and site_pins:
+                    bcm = next(iter(site_pins.values()))
+                if bcm is None:
+                    idx = i + k
+                    bcm = GPIO_POOL[idx] if idx < len(GPIO_POOL) else None
+                pin_bcms.append(bcm)
 
         comps.append({
             "id": cid, "type": stype, "name": name,
-            "interface": "I2C" if stype in {"bme280", "bh1750", "ssd1306", "ina219"} else "GPIO",
+            "interface": "I2C" if stype in {"bme280", "bh1750", "ssd1306", "ina219", "mpu6050"} else "GPIO",
             "i2c_address": None, "vcc": vcc, "logic_level": vcc,
             "pins": s.get("pins"),
             "evidence": s.get("evidence") or f"user-entered sensor model: {raw_model or stype}",
@@ -131,7 +151,7 @@ def build_ir(site_id: str, site_name: str, sensors: list[dict[str, Any]]) -> dic
                 "evidence": f"{name} {pin} -> {rail}",
             })
 
-        if stype in {"bme280", "bh1750", "ssd1306", "ina219"}:
+        if stype in {"bme280", "bh1750", "ssd1306", "ina219", "mpu6050"}:
             for pin, bcm_pin, fn in (("SDA", 2, "I2C_SDA"), ("SCL", 3, "I2C_SCL")):
                 conns.append({
                     "component": cid, "component_pin": pin, "bcm": bcm_pin,
@@ -139,18 +159,21 @@ def build_ir(site_id: str, site_name: str, sensors: list[dict[str, Any]]) -> dic
                     "evidence": f"I2C bus: {pin} -> GPIO{bcm_pin}",
                 })
         else:
-            conns.append({
-                "component": cid, "component_pin": "SIG", "bcm": bcm,
-                "power_rail": None, "function": "GPIO_IN", "direction": "in",
-                "evidence": f"signal line -> GPIO{bcm}",
-            })
-            if vcc == "5V":
-                # 5V sensor into a 3.3V-only GPIO: pull up to 3.3V, not 5V.
-                passives.append({
-                    "component": cid, "on_pin": "SIG", "kind": "resistor",
-                    "value": "10kΩ",
-                    "purpose": "SIG pull-up to 3.3V (Pi GPIO is 3.3V-only)",
+            for (pin, fn, direction), bcm in zip(sig_pins, pin_bcms):
+                conns.append({
+                    "component": cid, "component_pin": pin, "bcm": bcm,
+                    "power_rail": None, "function": fn, "direction": direction,
+                    "evidence": f"{pin.lower()} line -> GPIO{bcm}",
                 })
+                if vcc == "5V" and direction == "in":
+                    # 5V sensor output into a 3.3V-only GPIO: pull up to
+                    # 3.3V, not 5V. Only input lines need the isolation; a
+                    # Pi-driven output (e.g. HCSR04 TRIG) is already 3.3V.
+                    passives.append({
+                        "component": cid, "on_pin": pin, "kind": "resistor",
+                        "value": "10kΩ",
+                        "purpose": f"{pin} pull-up to 3.3V (Pi GPIO is 3.3V-only)",
+                    })
 
     return {
         "board": "raspberry_pi_zero_2w",
@@ -161,7 +184,7 @@ def build_ir(site_id: str, site_name: str, sensors: list[dict[str, Any]]) -> dic
         "passives": passives,
         "warnings_from_code": [
             w for w in [
-                "5V 供電感測器的 SIG 不可直接接 GPIO，需 10kΩ 上拉至 3.3V 做電位隔離"
+                "5V 供電感測器的輸入腳不可直接接 GPIO，需 10kΩ 上拉至 3.3V 做電位隔離"
                 if any(c["vcc"] == "5V" for c in comps) else None,
                 "Pi Zero 2 W GPIO 僅耐 3.3V，勿將 5V 直接接入",
             ] if w
