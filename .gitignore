@@ -1,6 +1,7 @@
 /*
 !.gitignore
 !README.md
+!.github/
 !docs/
 !prophet_service/
 !deploy_service/
